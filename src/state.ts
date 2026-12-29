@@ -3,8 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export type PhaseId = 'preflight' | 'backup' | 'patch' | 'flash' | 'install' | 'verify';
-export type PhaseStatus = 'idle' | 'running' | 'passed' | 'failed' | 'blocked';
+export const VERSION = '0.2.0';
+
+export type PhaseId = 'preflight' | 'backup' | 'patch' | 'flash' | 'firstboot' | 'install' | 'verify';
+/** waiting = nothing is wrong, the person has to do something and press the button again. */
+export type PhaseStatus = 'idle' | 'running' | 'waiting' | 'passed' | 'failed' | 'blocked';
 
 export interface Check {
   id: string;
@@ -14,14 +17,21 @@ export interface Check {
   remedy?: string;
 }
 
-export interface PhaseState {
+export interface PhaseMeta {
   id: PhaseId;
   title: string;
+  nav: string;
   blurb: string;
+  action: string;
   destructive: boolean;
+  /** Ticked by the person before the step can start. The server enforces it. */
+  safety: string[];
+}
+
+export interface PhaseState {
+  id: PhaseId;
   status: PhaseStatus;
   summary: string;
-  blockedReason?: string;
   checks?: Check[];
   startedAt?: string;
   endedAt?: string;
@@ -34,20 +44,26 @@ export interface InstallerState {
   os: string;
   activePhase: PhaseId | null;
   lastError: string | null;
-  device: { target: string; adbConnected: boolean; board: string | null; firmware: string | null };
-  backup: { dir: string | null; verified: boolean; files: { name: string; bytes: number; sha256: string }[] };
-  patch: { inputSha: string | null; outputPath: string | null; outputSha: string | null };
+  device: { target: string; adbConnected: boolean; firmware: string | null };
+  backup: { dir: string | null; lastDir: string | null; verified: boolean; bootSha: string | null; files: { name: string; bytes: number; sha256: string }[] };
+  patch: { outputPath: string | null; outputSha: string | null };
+  /** Set just before the first write to the Tonal. From then on a new dump would not be stock. */
+  flashStartedAt: string | null;
   phases: Record<PhaseId, PhaseState>;
 }
 
-export const PHASE_META: { id: PhaseId; title: string; blurb: string; destructive: boolean }[] = [
-  { id: 'preflight', title: 'Preflight', blurb: 'Check this Mac has the tools and space for the job.', destructive: false },
-  { id: 'backup', title: 'Back up the Tonal', blurb: 'Dump every partition over USB and verify checksums. Your only safety net.', destructive: false },
-  { id: 'patch', title: 'Build patched boot image', blurb: 'Magisk-patch a COPY of boot.bin and inject ADB + kiosk unlock. Nothing is written to the Tonal.', destructive: false },
-  { id: 'flash', title: 'Flash patched boot', blurb: 'Write the patched boot partition to the Tonal. The point of no return.', destructive: true },
-  { id: 'install', title: 'Install swonal-ui', blurb: 'Install the kiosk, Termux and daemon over Wi-Fi ADB.', destructive: false },
-  { id: 'verify', title: 'Verify', blurb: 'Confirm the daemon answers and the motor firmware is 5.2.18.0, then reboot-test.', destructive: false },
+const LIVE = ['Front panel closed, all 4 screws in, USB cable routed out', 'Both arms folded in', 'Everyone is standing clear of the machine'];
+
+export const PHASE_META: PhaseMeta[] = [
+  { id: 'preflight', nav: 'Set up', title: 'Set up this Mac', blurb: 'Unpacks and tests everything the other steps need. It is all inside this app, except one 17 MB download from Google.', action: 'Set up', destructive: false, safety: ['I accept the Android SDK terms (developer.android.com/studio/terms), which Google requires for its Android tools'] },
+  { id: 'backup', nav: 'Back up', title: 'Back up the Tonal', blurb: 'Copies every partition to this Mac. If the Mac asks to allow the accessory, choose Allow. About 30 GB, 2.5 to 3 hours. Keep the Mac plugged in with the lid open. This copy is your only way back to stock.', action: 'Start backup', destructive: false, safety: LIVE },
+  { id: 'patch', nav: 'Build boot image', title: 'Build the boot image', blurb: 'Patches a copy of your boot partition on this Mac. Nothing is written to the Tonal.', action: 'Build image', destructive: false, safety: [] },
+  { id: 'flash', nav: 'Flash', title: 'Flash the boot image', blurb: 'Writes the patched image to the Tonal. This is the first step that changes the machine.', action: 'Flash the Tonal', destructive: true, safety: ['The backup is also copied to a second drive', ...LIVE] },
+  { id: 'firstboot', nav: 'First boot', title: 'First boot', blurb: 'Finishes Magisk setup, turns off Tonal updates and switches on Wi-Fi access. Turn the Tonal on normally with the USB cable still connected.', action: 'Set up', destructive: false, safety: [] },
+  { id: 'install', nav: 'Install', title: 'Install swonal-ui', blurb: 'Installs the kiosk, Termux and the motor daemon over Wi-Fi.', action: 'Install', destructive: false, safety: [] },
+  { id: 'verify', nav: 'Verify', title: 'Verify', blurb: 'Checks the daemon, the motor firmware, and that everything starts again after a restart.', action: 'Verify', destructive: false, safety: [] },
 ];
+export const ORDER = PHASE_META.map((m) => m.id);
 
 const STATE_DIR = process.env.SWONAL_STATE_DIR || path.join(os.homedir(), '.swonal-installer');
 const LOG_DIR = path.join(STATE_DIR, 'logs');
@@ -55,82 +71,124 @@ const STATE_FILE = path.join(STATE_DIR, 'state.json');
 const STATUS_MD = path.join(STATE_DIR, 'STATUS.md');
 
 function emptyState(): InstallerState {
-  const phases = {} as Record<PhaseId, PhaseState>;
-  for (const m of PHASE_META) {
-    phases[m.id] = {
-      id: m.id,
-      title: m.title,
-      blurb: m.blurb,
-      destructive: m.destructive,
-      status: 'idle',
-      summary: '',
-    };
-  }
   return {
-    version: '0.1.0',
+    version: VERSION,
     updatedAt: new Date().toISOString(),
     machine: os.hostname(),
     os: `${os.type()} ${os.release()}`,
     activePhase: null,
     lastError: null,
-    device: { target: process.env.SWONAL_TARGET || '', adbConnected: false, board: null, firmware: null },
-    backup: { dir: process.env.SWONAL_BACKUP_DIR || path.join(os.homedir(), 'tonal-backup'), verified: false, files: [] },
-    patch: { inputSha: null, outputPath: null, outputSha: null },
-    phases,
+    device: { target: '', adbConnected: false, firmware: null },
+    backup: { dir: null, lastDir: null, verified: false, bootSha: null, files: [] },
+    patch: { outputPath: null, outputSha: null },
+    flashStartedAt: null,
+    phases: Object.fromEntries(ORDER.map((id) => [id, { id, status: 'idle', summary: '' }])) as unknown as Record<PhaseId, PhaseState>,
   };
 }
 
 export class Store extends EventEmitter {
-  state: InstallerState;
+  private state: InstallerState;
+  private lastProgress = { shown: 0, filed: 0 };
 
   constructor() {
     super();
     fs.mkdirSync(LOG_DIR, { recursive: true });
     this.state = emptyState();
-    // Keep phase metadata fresh even if an old state.json is loaded.
     if (fs.existsSync(STATE_FILE)) {
       try {
-        const loaded = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) as InstallerState;
-        this.state = { ...emptyState(), ...loaded, phases: this.mergePhases(loaded) };
-      } catch {
-        /* corrupt state, start fresh */
+        this.state = this.restore(JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')));
+      } catch (e) {
+        const kept = `${STATE_FILE}.unreadable-${Date.now()}`;
+        fs.renameSync(STATE_FILE, kept);
+        this.state.lastError = `Saved progress could not be read, so this is a fresh start. The old file is ${kept}.`;
+        console.error(this.state.lastError, e);
       }
     }
     this.persist();
   }
 
-  private mergePhases(loaded: InstallerState): Record<PhaseId, PhaseState> {
-    const fresh = emptyState().phases;
-    for (const m of PHASE_META) {
-      const prev = loaded.phases?.[m.id];
-      if (prev) fresh[m.id] = { ...fresh[m.id], status: prev.status, summary: prev.summary, blockedReason: prev.blockedReason, checks: prev.checks, startedAt: prev.startedAt, endedAt: prev.endedAt };
+  private restore(old: Partial<InstallerState>): InstallerState {
+    const s = emptyState();
+    Object.assign(s.device, old.device, { adbConnected: false });
+    s.flashStartedAt = old.flashStartedAt ?? null;
+    s.lastError = old.lastError ?? null;
+    // Backups from 0.1 have no bootSha: they were never really verified, so they do not count.
+    if (old.backup?.bootSha) Object.assign(s.backup, old.backup);
+    else if (old.backup?.lastDir) s.backup.lastDir = old.backup.lastDir;
+    if (old.patch && s.backup.verified) s.patch = { outputPath: old.patch.outputPath ?? null, outputSha: old.patch.outputSha ?? null };
+    for (const id of ORDER) {
+      const p = old.phases?.[id];
+      if (!p) continue;
+      s.phases[id] = { id, status: p.status, summary: p.summary, checks: p.checks, startedAt: p.startedAt, endedAt: p.endedAt };
+      // Nothing can still be running: this process has only just started.
+      if (p.status === 'running') {
+        s.phases[id].status = 'failed';
+        s.phases[id].summary = id === 'flash' ? 'The installer closed during the flash. Do not use the Tonal yet: run Flash again.' : 'The installer closed while this step was running. Run it again.';
+      }
     }
-    return fresh;
+    if (!s.backup.verified) {
+      for (const id of ['backup', 'patch'] as PhaseId[]) if (s.phases[id].status === 'passed') s.phases[id] = { id, status: 'idle', summary: '' };
+    }
+    return s;
   }
 
   get(): InstallerState {
     return this.state;
   }
 
-  persist(): void {
+  private persist(): void {
     this.state.updatedAt = new Date().toISOString();
-    fs.writeFileSync(STATE_FILE, JSON.stringify(this.state, null, 2));
+    // Write beside and rename, so a crash cannot leave half a file.
+    fs.writeFileSync(`${STATE_FILE}.tmp`, JSON.stringify(this.state, null, 2));
+    fs.renameSync(`${STATE_FILE}.tmp`, STATE_FILE);
     fs.writeFileSync(STATUS_MD, this.statusMarkdown());
     this.emit('state', this.state);
   }
 
-  logPath(phase: PhaseId): string {
+  private logPath(phase: PhaseId): string {
     return path.join(LOG_DIR, `${phase}.log`);
   }
 
   log(phase: PhaseId, line: string): void {
-    const ts = new Date().toISOString();
-    fs.appendFileSync(this.logPath(phase), `${ts} ${line}\n`);
-    this.emit('log', { phase, line, ts });
+    fs.appendFileSync(this.logPath(phase), `${new Date().toISOString()} ${line}\n`);
+    this.emit('log', { phase, line });
+  }
+
+  /** A line that replaces the previous one on screen; saved to the file only every 30 s. */
+  progress(phase: PhaseId, line: string): void {
+    const now = Date.now();
+    if (now - this.lastProgress.filed > 30_000) {
+      this.lastProgress.filed = now;
+      fs.appendFileSync(this.logPath(phase), `${new Date().toISOString()} ${line}\n`);
+    }
+    if (now - this.lastProgress.shown > 250) {
+      this.lastProgress.shown = now;
+      this.emit('log', { phase, line, progress: true });
+    }
+  }
+
+  /** The most recent run of a phase, so a page reload does not lose the log. */
+  recentLog(phase: PhaseId): string[] {
+    const file = this.logPath(phase);
+    if (!fs.existsSync(file)) return [];
+    const size = fs.statSync(file).size;
+    const start = Math.max(0, size - 256 * 1024);
+    const fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(size - start);
+    fs.readSync(fd, buf, 0, buf.length, start);
+    fs.closeSync(fd);
+    const lines = buf.toString('utf8').split('\n').filter(Boolean).map((l) => l.replace(/^\S+Z /, ''));
+    const from = lines.lastIndexOf(`=== ${phase} started ===`);
+    return lines.slice(from < 0 ? 0 : from);
   }
 
   setPhase(id: PhaseId, patch: Partial<PhaseState>): void {
     this.state.phases[id] = { ...this.state.phases[id], ...patch };
+    this.persist();
+  }
+
+  resetPhase(id: PhaseId): void {
+    this.state.phases[id] = { id, status: 'idle', summary: '' };
     this.persist();
   }
 
@@ -141,40 +199,41 @@ export class Store extends EventEmitter {
 
   private statusMarkdown(): string {
     const s = this.state;
-    const mark = (st: PhaseStatus) => (st === 'passed' ? 'x' : st === 'running' ? '~' : st === 'failed' || st === 'blocked' ? '!' : ' ');
-    const lines: string[] = [];
-    lines.push('# Swonal Installer, live status');
-    lines.push('');
-    lines.push(`_updated ${s.updatedAt} on ${s.machine} (${s.os})_`);
-    lines.push('');
-    lines.push(`active phase: ${s.activePhase ?? 'none'}`);
-    lines.push(`last error: ${s.lastError ?? 'none'}`);
-    lines.push('');
-    lines.push('## Phases');
-    for (const m of PHASE_META) {
+    const mark: Record<PhaseStatus, string> = { idle: ' ', running: '~', waiting: '?', passed: 'x', failed: '!', blocked: '!' };
+    const phases = PHASE_META.flatMap((m) => {
       const p = s.phases[m.id];
-      lines.push(`- [${mark(p.status)}] ${m.id} - ${p.status} - ${p.summary || p.blurb}`);
-      if (p.blockedReason) lines.push(`    blocked: ${p.blockedReason}`);
-      for (const c of p.checks ?? []) {
-        if (c.status !== 'pass') lines.push(`    ${c.status.toUpperCase()} ${c.label}: ${c.detail}${c.remedy ? ` -> ${c.remedy}` : ''}`);
-      }
-    }
-    lines.push('');
-    lines.push('## Device');
-    lines.push(`target: ${s.device.target || 'unset'}  adbConnected: ${s.device.adbConnected}  board: ${s.device.board ?? '?'}  firmware: ${s.device.firmware ?? '?'}`);
-    lines.push('');
-    lines.push('## Backup');
-    lines.push(`dir: ${s.backup.dir ?? 'unset'}  verified: ${s.backup.verified}  files: ${s.backup.files.length}`);
-    lines.push('');
-    lines.push('## Patch');
-    lines.push(`output: ${s.patch.outputPath ?? 'none'}  sha256: ${s.patch.outputSha ?? 'none'}`);
-    lines.push('');
-    lines.push('## For a Claude session helping out');
-    lines.push(`Per-phase logs: ${LOG_DIR}/<phase>.log`);
-    lines.push('Read the failed/blocked phase above, then tail its log. Do not touch the Tonal or flash anything without the user.');
-    lines.push('');
-    return lines.join('\n');
+      return [
+        `- [${mark[p.status]}] ${m.id} - ${p.status} - ${p.summary || m.blurb}`,
+        ...(p.checks ?? []).filter((c) => c.status !== 'pass').map((c) => `    ${c.status.toUpperCase()} ${c.label}: ${c.detail}${c.remedy ? ` -> ${c.remedy}` : ''}`),
+      ];
+    });
+    return [
+      '# Swonal Installer, live status',
+      '',
+      `_version ${s.version}, updated ${s.updatedAt} on ${s.machine} (${s.os})_`,
+      '',
+      `active phase: ${s.activePhase ?? 'none'}`,
+      `last error: ${s.lastError ?? 'none'}`,
+      '',
+      '## Phases',
+      ...phases,
+      '',
+      '## Device',
+      `target: ${s.device.target || 'unset'}  adbConnected: ${s.device.adbConnected}  firmware: ${s.device.firmware ?? '?'}`,
+      `first write to the Tonal: ${s.flashStartedAt ?? 'never'}`,
+      '',
+      '## Backup',
+      `dir: ${s.backup.dir ?? 'none'}  verified: ${s.backup.verified}  files: ${s.backup.files.length}`,
+      '',
+      '## Patch',
+      `output: ${s.patch.outputPath ?? 'none'}  sha256: ${s.patch.outputSha ?? 'none'}`,
+      '',
+      '## For a Claude session helping out',
+      `Per-phase logs: ${LOG_DIR}/<phase>.log`,
+      'Read the failed/blocked/waiting phase above, then tail its log. Do not touch the Tonal or flash anything without the user.',
+      '',
+    ].join('\n');
   }
 }
 
-export { STATE_DIR, LOG_DIR, STATE_FILE, STATUS_MD };
+export { STATE_DIR };

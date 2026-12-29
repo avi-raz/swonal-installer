@@ -1,63 +1,66 @@
-# swonal-installer
+# Swonal Installer
 
-A local, one-window wizard that walks a Tonal V1 through the whole swonal-ui
-journey: **preflight -> back up -> build patched boot -> flash -> install -> verify**.
-It runs every command for you, streams the output live, gates the dangerous
-steps behind the safe ones, and writes a state file a Claude session can read
-when something jams.
+A Mac app that walks a Tonal V1 through the whole swonal-ui journey, one step at a time:
+**set up, back up, build the boot image, flash, first boot, install, verify.**
 
-> Not affiliated with Tonal Systems, Inc. Rooting and flashing can brick the
-> device and the motor applies up to 200 lb of force. Use at your own risk.
-> See the swonal-ui runbook and DISCLAIMER before flashing anything.
+> Not affiliated with Tonal Systems, Inc. Rooting and flashing can brick the device, and the motor
+> applies up to 200 lb of force. Use at your own risk. Read the swonal-ui runbook and DISCLAIMER first.
 
-## Run it
+## Get it
 
-```bash
-cd swonal-installer
-npm install
-npm start
-```
+Download the `.dmg` from the [latest release](https://github.com/avi-raz/swonal-installer/releases/latest),
+open it, and drag **Swonal Installer** to Applications.
 
-Open http://localhost:4777. Run this on the **Mac the Tonal's micro-USB is
-plugged into** (so, the MacBook for the real job).
+You need:
 
-## What each phase does
+- a Mac with Apple Silicon (M1 or later) and macOS 13.5 or later
+- 40 GB free, and power for the whole backup
+- a USB **data** cable to the Tonal's micro-USB port
+- an internet connection
 
-1. **Preflight** - checks Node, Python, adb, Docker, libusb, mtkclient, the
-   swonal-ui checkout and free disk. Non-blocking warnings vs hard blockers.
-2. **Back up** - `mtk.py rl` dumps every partition, then verifies `boot.bin` is
-   exactly 16 MiB and writes `SHA256SUMS`. Nothing else unlocks until this passes.
-3. **Build patched boot** - copies `boot.bin`, Magisk-patches it in a throwaway
-   Linux container (no Android phone), then runs swonal-ui's
-   `patch-tonal-boot.py` to add key-authed ADB and kiosk unlock while keeping
-   SELinux enforcing. Writes `magisk_patched_adb.img`. The Tonal is not touched.
-4. **Flash** - writes the patched boot partition. Requires a verified backup and
-   typing `FLASH`. The point of no return; restore `boot.bin` the same way if it fails.
-5. **Install** - `install-device.sh` over Wi-Fi ADB (kiosk + Termux + daemon).
-6. **Verify** - hits `:8765/health` and confirms motor firmware `5.2.18.0`.
+Nothing else. No Homebrew, Xcode, Docker or Terminal: Python, mtkclient, Magisk, swonal-ui and a small
+Linux helper are inside the app. The one exception is Google's Android tools (17 MB), which Google does
+not let others pass on, so Set up downloads them from Google.
 
-## The Claude-readable surface
+## The steps
 
-Everything lands under `~/.swonal-installer/`:
-
-- `STATUS.md` - human + agent summary of every phase, regenerated on each change.
-- `state.json` - the full machine state.
-- `logs/<phase>.log` - every command's output, timestamped.
-
-If a phase goes **failed** or **blocked**, point a Claude session at
-`~/.swonal-installer/STATUS.md`, then the matching log. It never touches the
-Tonal or flashes on its own.
-
-## Config (env vars)
-
-- `PORT` (default 4777)
-- `SWONAL_UI_DIR` (default `~/Claude/swonal-ui`)
-- `SWONAL_MTKCLIENT_DIR` (default `~/mtkclient`)
-- `SWONAL_BACKUP_DIR` (default `~/tonal-backup`)
-- `SWONAL_TARGET` (ADB target, e.g. `192.168.1.50:5555`)
+1. **Set up** copies the tools into the app's own folder and tests that each one runs.
+2. **Back up** reads every partition over USB (about 30 GB, 2.5 to 3 hours) and checks each file against
+   the Tonal's own partition table. Every run gets its own folder, so a backup is never overwritten.
+3. **Build boot image** patches a copy of your boot partition on the Mac. The Tonal is not touched.
+4. **Flash** writes that image. It needs a verified backup and the typed word `FLASH`. It only counts as
+   done when the tool confirms the write.
+5. **First boot** finishes Magisk, turns off Tonal updates and switches on Wi-Fi access.
+6. **Install** puts the kiosk, Termux and the motor daemon on the Tonal over Wi-Fi.
+7. **Verify** checks the daemon, motor firmware `5.2.18.0`, and that everything starts after a restart.
 
 ## Status
 
-Early. Preflight and the container patch pipeline are wired and runnable; the
-hardware phases are implemented and gated but have not yet been run end to end
-against a real Tonal.
+The app, setup, boot image pipeline and safety checks are tested, using a stand-in boot image. **No step
+has yet been run against a real Tonal from this version.**
+
+## When something fails
+
+Everything is under `~/.swonal-installer/`: `STATUS.md` (summary), `state.json`, and `logs/<step>.log`.
+Backups are in `~/tonal-backup/`. Quit the app before deleting the first folder; never delete the second.
+
+## Build it
+
+Needs Xcode, Node 24 or later and an Apple Silicon Mac.
+
+```bash
+git clone https://github.com/avi-raz/swonal-installer.git
+cd swonal-installer
+npm install
+npm test
+npm run app
+```
+
+`scripts/build-app.sh` explains signing and notarizing. For development, `npm run parts` once, then `npm start`
+and open http://localhost:4777.
+
+## What is inside
+
+Each part is pinned by checksum in `src/parts.ts`, with the address of its source or release:
+mtkclient and Magisk (GPL-3.0), swonal-ui, Lima and Alpine Linux, Python, Node.js, and the Python packages
+in `requirements-mac.txt`. Each keeps its own license.

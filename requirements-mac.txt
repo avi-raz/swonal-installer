@@ -1,0 +1,13 @@
+# What mtkclient needs for backup and flash, as ready-made files for Apple Silicon.
+# Left out on purpose: PySide6 (its window), flake8, mfusepy (breaks without macFUSE) and
+# keystone-engine (only for its developer tools; has no Apple Silicon build, so it would need Xcode).
+capstone==5.0.9 --hash=sha256:fc269c5082e17d7f9f265cd6980e2fdc6ab572df913951d76db0357e06b8001d
+colorama==0.4.6 --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6
+importlib_resources==7.1.0 --hash=sha256:1bd7b48b4088eddb2cd16382150bb515af0bd2c70128194392725f82ad2c96a1
+libusb-package==1.0.30.1 --hash=sha256:46c7ca9931c46cd63ff89ce17c947653c3c5dec46a441c6bc103f1fda86d52df
+pycryptodome==4.8.1 --hash=sha256:89c4b8b01b50f42c70a57ada39ebbb5538eb6d019676e5fa64d36a01509cac4a
+pycryptodomex==3.24.2 --hash=sha256:18a41772bae7b876d84c768bdec6afb95c3d16da50200956ddcc5fccd2d84549
+pyserial==3.5 --hash=sha256:c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0
+pyusb==1.3.1 --hash=sha256:bf9b754557af4717fe80c2b07cc2b923a9151f5c08d17bdb5345dac09d6a0430
+setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+unicorn==2.1.4 --hash=sha256:d6c93e0f60328d8f4a1792af3f834137a28050fcc2305f2ec01efe8558a9844e

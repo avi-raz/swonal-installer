@@ -3,42 +3,25 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <title>Swonal Installer</title>
+    <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <header>
-      <div class="brand">
-        <span class="dot"></span>
-        <h1>Swonal Installer</h1>
-        <span class="sub">back up &middot; root &middot; install swonal-ui on a Tonal&nbsp;V1</span>
-      </div>
-      <div class="device">
-        <label>ADB target
-          <input id="target" type="text" placeholder="192.168.1.50:5555" autocomplete="off" />
-        </label>
-        <span id="conn" class="conn">not connected</span>
-      </div>
-    </header>
-
+    <aside>
+      <h1>Swonal Installer</h1>
+      <nav id="steps" aria-label="Steps"></nav>
+      <p id="about"></p>
+    </aside>
     <main>
-      <section id="phases" class="phases"></section>
-      <section class="logs">
-        <div class="logs-head">
-          <h2>Live log</h2>
-          <select id="logfilter"><option value="all">all phases</option></select>
-          <button id="clearlog" class="ghost">clear view</button>
-        </div>
-        <pre id="log" class="log"></pre>
+      <p id="offline" class="note bad" hidden>The installer is not running. Quit the app and open it again. Your progress is saved.</p>
+      <div id="step"></div>
+      <section class="log" aria-label="Log">
+        <header><h3>Log</h3><span>This step only</span></header>
+        <pre id="log" tabindex="0"></pre>
       </section>
     </main>
-
-    <footer>
-      <span id="machine"></span>
-      <span class="spacer"></span>
-      <span class="hint">State for a Claude session: <code>~/.swonal-installer/STATUS.md</code> and <code>logs/&lt;phase&gt;.log</code></span>
-    </footer>
-
     <script src="/app.js"></script>
   </body>
 </html>

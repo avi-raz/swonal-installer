@@ -1,60 +1,142 @@
 import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import type { PhaseId, Store } from './state.js';
 
 export interface RunResult {
   code: number;
   ok: boolean;
+  out: string;
 }
 
-/** Spawn a command, stream every line into the phase log, resolve with the exit code. */
+export class StoppedError extends Error {
+  constructor() {
+    super('Stopped by you.');
+  }
+}
+
+let current: ChildProcess | null = null;
+let stopping = false;
+let abort = new AbortController();
+
+export const beginRun = (): void => {
+  stopping = false;
+  abort = new AbortController();
+};
+/** Aborts downloads when the person presses Stop. */
+export const stopSignal = (): AbortSignal => abort.signal;
+export const checkStopped = (): void => {
+  if (stopping) throw new StoppedError();
+};
+
+function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-child.pid!, signal); // the whole group: scripts start adb, docker and so on
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ESRCH') console.error('could not stop the running command:', e);
+  }
+}
+
+export function stopCurrent(): void {
+  stopping = true;
+  abort.abort();
+  const child = current;
+  if (!child?.pid) return;
+  killGroup(child, 'SIGTERM');
+  setTimeout(() => {
+    if (current === child) killGroup(child, 'SIGKILL');
+  }, 5000).unref();
+}
+
+export async function sleep(ms: number): Promise<void> {
+  for (let left = ms; left > 0; left -= 250) {
+    checkStopped();
+    await new Promise((r) => setTimeout(r, Math.min(left, 250)));
+  }
+  checkStopped();
+}
+
+/**
+ * Run a command and stream its output into the phase log. Arguments go straight to the
+ * program, never through a shell. A line ended by \r (a progress bar) or not ended at all
+ * (a prompt) is shown live but does not flood the log file.
+ */
 export function runStep(
   store: Store,
   phase: PhaseId,
   cmd: string,
   args: string[],
-  opts: { cwd?: string; env?: NodeJS.ProcessEnv; label?: string } = {},
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; label?: string; onLine?: (line: string) => void } = {},
 ): Promise<RunResult> {
-  return new Promise((resolve) => {
-    const label = opts.label || `${cmd} ${args.join(' ')}`;
-    store.log(phase, `$ ${label}`);
-    const child = spawn(cmd, args, { cwd: opts.cwd, env: { ...process.env, ...opts.env } });
-    const onData = (buf: Buffer) =>
-      buf
-        .toString()
-        .split(/\r?\n/)
-        .forEach((l) => {
-          if (l.length) store.log(phase, l);
-        });
-    child.stdout.on('data', onData);
-    child.stderr.on('data', onData);
+  checkStopped();
+  return new Promise((resolve, reject) => {
+    store.log(phase, `$ ${opts.label || [cmd, ...args].join(' ')}`);
+    const child = spawn(cmd, args, {
+      cwd: opts.cwd,
+      env: { ...process.env, PYTHONUNBUFFERED: '1', ...opts.env },
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    current = child;
+    let out = '';
+    const flushers: (() => void)[] = [];
+
+    const attach = (stream: NodeJS.ReadableStream) => {
+      let buf = '';
+      let idle: NodeJS.Timeout | undefined;
+      const line = (l: string) => {
+        out = (out + l + '\n').slice(-200_000);
+        store.log(phase, l);
+        opts.onLine?.(l);
+      };
+      stream.setEncoding('utf8');
+      stream.on('data', (chunk: string) => {
+        clearTimeout(idle);
+        buf += chunk;
+        const parts = buf.split(/(\r?\n|\r(?!\n|$))/);
+        buf = parts.pop()!;
+        for (let i = 0; i < parts.length; i += 2) {
+          if (!parts[i].trim()) continue;
+          if (parts[i + 1] === '\r') store.progress(phase, parts[i]);
+          else line(parts[i]);
+        }
+        if (buf.trim()) idle = setTimeout(() => store.progress(phase, buf.trimEnd()), 500);
+      });
+      flushers.push(() => {
+        clearTimeout(idle);
+        if (buf.trim()) line(buf.trimEnd());
+      });
+    };
+    attach(child.stdout!);
+    attach(child.stderr!);
+
+    let spawnError: Error | null = null;
     child.on('error', (e) => {
-      store.log(phase, `! spawn error: ${e.message}`);
-      resolve({ code: -1, ok: false });
+      spawnError = e;
+      store.log(phase, `! could not start ${cmd}: ${e.message}`);
+      if (!child.pid) {
+        current = null;
+        resolve({ code: -1, ok: false, out });
+      }
     });
     child.on('close', (code) => {
+      if (spawnError) return;
+      flushers.forEach((f) => f());
+      current = null;
       store.log(phase, `# exit ${code}`);
-      resolve({ code: code ?? -1, ok: code === 0 });
+      if (stopping) reject(new StoppedError());
+      else resolve({ code: code ?? -1, ok: code === 0, out });
     });
   });
 }
 
-/** Resolve a command to its path, or null. */
-export function which(cmd: string): Promise<string | null> {
-  return new Promise((res) => {
-    const c = spawn('bash', ['-lc', `command -v ${cmd} || true`]);
-    let o = '';
-    c.stdout.on('data', (d) => (o += d));
-    c.on('close', () => res(o.trim() || null));
-  });
-}
-
-/** Run a one-off shell command, capture combined output. */
-export function sh(command: string): Promise<{ code: number; out: string }> {
-  return new Promise((res) => {
-    const c = spawn('bash', ['-lc', command]);
-    let o = '';
-    c.stdout.on('data', (d) => (o += d));
-    c.stderr.on('data', (d) => (o += d));
-    c.on('close', (code) => res({ code: code ?? -1, out: o }));
+/** Run a short command quietly and capture its output. No shell. */
+export function run(cmd: string, args: string[], timeoutMs = 20_000, env: NodeJS.ProcessEnv = {}, cwd?: string): Promise<RunResult> {
+  return new Promise((resolve) => {
+    let out = '';
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, env: { ...process.env, ...env }, cwd });
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (out += d));
+    child.on('error', (e) => resolve({ code: -1, ok: false, out: e.message }));
+    child.on('close', (code) => resolve({ code: code ?? -1, ok: code === 0, out: out.replace(/\r/g, '').trim() }));
   });
 }

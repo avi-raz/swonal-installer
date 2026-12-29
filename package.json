@@ -1,13 +1,16 @@
 {
   "name": "swonal-installer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Local wizard that backs up, roots, and installs swonal-ui on a rooted Tonal V1, writing a state file a Claude session can read when a step jams.",
+  "description": "Local wizard that backs up, roots, and installs swonal-ui on a Tonal V1. Sets up its own tools on a bare Mac.",
   "scripts": {
     "start": "tsx src/server.ts",
     "dev": "tsx watch src/server.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "parts": "tsx scripts/fetch-parts.ts",
+    "app": "bash scripts/build-app.sh"
   },
   "dependencies": {
     "express": "^4.21.2",
@@ -17,6 +20,7 @@
     "@types/express": "^4.17.21",
     "@types/node": "^22.10.2",
     "@types/ws": "^8.5.13",
+    "esbuild": "^0.28.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   },
