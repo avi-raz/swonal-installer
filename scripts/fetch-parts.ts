@@ -47,6 +47,7 @@ for (const line of fs.readFileSync('requirements-mac.txt', 'utf8').split('\n')) 
 }
 execFileSync(path.join(root, 'python/bin/python3.12'), ['-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--no-index', '--find-links', wheels, '--no-deps', '--require-hashes', '--no-compile', '-r', 'requirements-mac.txt'], { stdio: 'inherit' });
 fs.symlinkSync('libusb-1.0.dylib', path.join(root, 'python/lib/python3.12/site-packages/libusb_package/libusb-1.0.so')); // the name mtkclient asks for
+execFileSync(path.join(root, 'python/bin/python3.12'), ['scripts/fix-mtkclient.py', path.join(root, 'mtkclient')], { stdio: 'inherit' });
 // For Mac guests only, which we never run. Apple checks inside it and refuses to notarize the app with it.
 fs.rmSync(path.join(root, 'lima/share/lima/lima-guestagent.Darwin-aarch64.gz'));
 // Only the node program is needed, not npm.

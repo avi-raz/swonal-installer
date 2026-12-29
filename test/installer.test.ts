@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { BOOT_SIZE, bootKind, dumpProblems, parseGpt, sha256File } from '../src/image.js';
-import { PARTS } from '../src/parts.js';
+import { PARTS, stamp } from '../src/parts.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swonal-'));
 const PORT = 4797;
@@ -73,7 +73,7 @@ const editState = (f: (s: any) => void) => {
 before(async () => {
   for (const p of PARTS) {
     fs.mkdirSync(path.join(tools, p.id), { recursive: true });
-    fs.writeFileSync(path.join(tools, p.id, '.installed'), p.hash);
+    fs.writeFileSync(path.join(tools, p.id, '.installed'), stamp(p));
   }
   fs.mkdirSync(path.join(tools, 'python', 'bin'), { recursive: true });
   fs.symlinkSync(execFileSync('/usr/bin/which', ['python3'], { encoding: 'utf8' }).trim(), path.join(tools, 'python', 'bin', 'python3.12'));
@@ -86,6 +86,8 @@ print('Status: Waiting for PreLoader VCOM', end='')
 time.sleep(1)
 print(); print('Device detected :)')
 if mode == 'hang': time.sleep(60)
+if mode == 'sync':
+    print('Preloader - \\x1b[31mSync error. Please power off the device and retry.\\x1b[0m'); time.sleep(60)
 if sys.argv[1] == 'rl':
     d = sys.argv[2]
     shutil.copy(${JSON.stringify(file('gpt.bin'))}, d); shutil.copy(${JSON.stringify(file('stock.img'))}, d + '/boot.bin')
@@ -178,6 +180,24 @@ test('Stop works, and a restart does not leave a step stuck', async () => {
   assert.equal(s.activePhase, null);
   assert.equal(s.phases.backup.status, 'failed');
   assert.ok((await call('GET', '/api/log/backup')).json.lines.length > 0);
+});
+
+test('a sync error ends the step at once and says so', async () => {
+  mode('sync');
+  const started = Date.now();
+  const s = await run('backup');
+  assert.equal(s.phases.backup.status, 'failed');
+  assert.match(s.phases.backup.summary, /Sync error.*Nothing was read or written/);
+  assert.ok(Date.now() - started < 10_000);
+  assert.ok((await call('GET', '/api/log/backup')).json.lines.includes('Preloader - Sync error. Please power off the device and retry.'));
+});
+
+const bundled = 'build/parts/mtkclient';
+test('the bundled mtkclient connects to a pretend Tonal', { skip: !fs.existsSync(bundled) && 'run npm run parts first' }, () => {
+  for (const c of ['normal', 'slow', 'stale', 'already', 'lost']) {
+    const out = execFileSync('build/parts/python/bin/python3.12', ['-B', 'test/fake-tonal.py', bundled, c], { encoding: 'utf8' });
+    assert.match(out, c === 'lost' ? /can reconnect/ : /first command ok/, `${c}: ${out}`);
+  }
 });
 
 test('a failed write is never reported as a success', async () => {

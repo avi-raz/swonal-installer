@@ -37,7 +37,7 @@ not let others pass on, so Set up downloads them from Google.
 ## Status
 
 The app, setup, boot image pipeline and safety checks are tested, using a stand-in boot image. **No step
-has yet been run against a real Tonal from this version.**
+has yet been completed on a real Tonal.**
 
 ## When something fails
 

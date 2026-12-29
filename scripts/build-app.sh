@@ -19,7 +19,7 @@ mkdir -p "$APP/Contents/MacOS" "$RES/app/dist" build/icon.iconset
 npx esbuild src/server.ts --bundle --platform=node --target=node26 --format=cjs --log-level=warning \
   --define:import.meta.url=__here --banner:js='const __here = require("url").pathToFileURL(__filename).href;' --outfile="$RES/app/dist/server.cjs"
 cp -R public scripts requirements-mac.txt "$RES/app/"
-rm "$RES/app/scripts/build-app.sh" "$RES/app/scripts/fetch-parts.ts"
+rm "$RES/app/scripts/build-app.sh" "$RES/app/scripts/fetch-parts.ts" "$RES/app/scripts/fix-mtkclient.py"
 ditto build/parts "$RES/parts"
 
 swiftc -O -swift-version 5 -target arm64-apple-macos13.5 mac/main.swift -o "$APP/Contents/MacOS/Swonal Installer"

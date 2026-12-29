@@ -47,6 +47,11 @@ export function stopCurrent(): void {
   }, 5000).unref();
 }
 
+/** End the running command because it cannot succeed any more. The step then reports why. */
+export const endCurrent = (): void => {
+  if (current?.pid) killGroup(current, 'SIGTERM');
+};
+
 export async function sleep(ms: number): Promise<void> {
   for (let left = ms; left > 0; left -= 250) {
     checkStopped();
@@ -83,7 +88,8 @@ export function runStep(
     const attach = (stream: NodeJS.ReadableStream) => {
       let buf = '';
       let idle: NodeJS.Timeout | undefined;
-      const line = (l: string) => {
+      const line = (raw: string) => {
+        const l = raw.replace(/\x1b\[[\d;]*m/g, ''); // color codes
         out = (out + l + '\n').slice(-200_000);
         store.log(phase, l);
         opts.onLine?.(l);

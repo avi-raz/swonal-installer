@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fetchChecked, PARTS } from './parts.js';
+import { fetchChecked, PARTS, stamp } from './parts.js';
 import type { Part } from './parts.js';
 import { checkStopped, run, runStep, stopSignal } from './runner.js';
 import type { RunResult } from './runner.js';
@@ -36,7 +36,7 @@ export const mtkEnv = (): NodeJS.ProcessEnv => ({ DYLD_LIBRARY_PATH: LIBUSB_DIR 
 const BUNDLED = process.env.SWONAL_PARTS_DIR || path.join(APP, 'build', 'parts');
 
 const marker = (p: Part) => at(p.id, '.installed');
-const isInstalled = (p: Part) => fs.existsSync(marker(p)) && fs.readFileSync(marker(p), 'utf8') === p.hash;
+const isInstalled = (p: Part) => fs.existsSync(marker(p)) && fs.readFileSync(marker(p), 'utf8') === stamp(p);
 
 async function installPart(store: Store, part: Part): Promise<void> {
   const tmp = at(`.new-${part.id}`);
@@ -68,7 +68,7 @@ async function installPart(store: Store, part: Part): Promise<void> {
     fs.rmSync(file, { force: true });
   }
   if (!r.ok) throw new Error(`Could not set up ${part.label}: ${r.out}`);
-  fs.writeFileSync(path.join(tmp, '.installed'), part.hash);
+  fs.writeFileSync(path.join(tmp, '.installed'), stamp(part));
   fs.rmSync(at(part.id), { recursive: true, force: true });
   fs.renameSync(tmp, at(part.id));
 }

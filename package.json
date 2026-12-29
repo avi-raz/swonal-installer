@@ -1,6 +1,6 @@
 {
   "name": "swonal-installer",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "Local wizard that backs up, roots, and installs swonal-ui on a Tonal V1. Sets up its own tools on a bare Mac.",

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BOOT_SIZE, bootKind, dumpProblems, sha256File } from './image.js';
-import { beginRun, checkStopped, run, runStep, sleep, StoppedError } from './runner.js';
+import { StoppedError, beginRun, checkStopped, endCurrent, run, runStep, sleep } from './runner.js';
 import type { RunResult } from './runner.js';
 import { ORDER, PHASE_META, STATE_DIR } from './state.js';
 import { KIOSK_APK, MAGISK_APK, magiskPatch, MTK_DIR, mtkEnv, PYTHON, setUpTools, SWONAL_UI_DIR, toolsReady } from './tools.js';
@@ -80,19 +80,17 @@ async function preflight(store: Store): Promise<string> {
 async function mtk(store: Store, phase: PhaseId, args: string[], working: string): Promise<RunResult> {
   args = [...args, '--serialport', 'DETECT']; // must come after the subcommand
   store.setPhase(phase, { summary: 'Waiting for the Tonal. Switch it on now.' });
-  let found = false;
   const r = await runStep(store, phase, PYTHON, ['mtk.py', ...args], {
     cwd: MTK_DIR,
     env: mtkEnv(),
     label: `mtk.py ${args.join(' ')}`,
     onLine: (l) => {
-      if (!found && /device detected|handshake successful|dumping partition/i.test(l)) {
-        found = true;
-        store.setPhase(phase, { summary: working });
-      }
+      if (/Sync error/.test(l)) endCurrent(); // comes before anything is read or written; it would wait forever
+      else if (/Device detected/.test(l)) store.setPhase(phase, { summary: 'Connected. Do not switch the Tonal off.' });
+      else if (/Dumping partition/.test(l)) store.setPhase(phase, { summary: working });
     },
   });
-  if (/Sync error/i.test(r.out)) throw failed('The Mac and the Tonal lost step while connecting ("Sync error"). Switch the Tonal off, wait 10 seconds, try another USB port, and start again.');
+  if (/Sync error/i.test(r.out)) throw failed('The Mac and the Tonal lost step while connecting ("Sync error"). Nothing was read or written. Switch the Tonal off, wait 10 seconds, try another USB port, and start again.');
   return r;
 }
 

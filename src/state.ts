@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const VERSION = '0.2.1';
+export const VERSION = '0.2.2';
 
 export type PhaseId = 'preflight' | 'backup' | 'patch' | 'flash' | 'firstboot' | 'install' | 'verify';
 /** waiting = nothing is wrong, the person has to do something and press the button again. */

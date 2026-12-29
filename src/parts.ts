@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+/** What a finished copy is marked with, so a new version of the app replaces parts that changed. */
+export const stamp = (p: Part) => (p.rev ? `${p.hash}+${p.rev}` : p.hash);
+
 export interface Part {
+  rev?: string;
   id: string;
   label: string;
   version: string;
@@ -28,6 +32,7 @@ export const PARTS: Part[] = [
     hash: 'sha256:df21339b9371fef9b19264404338dc686f59a88a1dce634b963da344909001d6',
   },
   {
+    rev: 'mac-serial-1', // scripts/fix-mtkclient.py is applied when the app is built
     id: 'mtkclient', label: 'mtkclient', version: MTK_COMMIT.slice(0, 7), mb: 32, kind: 'tgz-strip',
     url: `https://codeload.github.com/bkerler/mtkclient/tar.gz/${MTK_COMMIT}`,
     hash: 'tree:aceb4187f76426c4ded8d97be20ab3b1f69536a80db4a85859738bdf34b114f9',
