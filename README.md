@@ -33,7 +33,9 @@ there if you want it, closed until you open it.
 
 1. **Set up** copies the tools into the app's own folder and tests that each one runs.
 2. **Back up** reads every partition over USB (about 30 GB, 2.5 to 3 hours) and checks each file against
-   the Tonal's own partition table. Every run gets its own folder, so a backup is never overwritten.
+   the Tonal's own partition table. Every new backup gets its own folder, so a finished one is never overwritten.
+   If it is interrupted, **Continue backup** picks up where it stopped. Keep the Tonal switched off until then:
+   if it starts up normally, its data changes and the backup has to start over. The app checks for that.
 3. **Build boot image** patches a copy of your boot partition on the Mac. The Tonal is not touched.
 4. **Flash** writes that image. It needs a verified backup and the typed word `FLASH`. It only counts as
    done when the tool confirms the write.
@@ -44,7 +46,7 @@ there if you want it, closed until you open it.
 ## Status
 
 The app, setup, boot image pipeline and safety checks are tested, using a stand-in boot image. Back up has connected to and copied
-from a real Tonal. **Flash and the steps after it have not yet been run on one.**
+from a real Tonal. Continuing an interrupted backup is tested against a stand-in only. **Flash and the steps after it have not yet been run on one.**
 
 ## When something fails
 

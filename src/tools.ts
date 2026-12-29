@@ -14,7 +14,7 @@ import type { Check, Store } from './state.js';
  * its own folder because some tools write beside themselves. Nothing comes from Homebrew, Xcode or Docker.
  */
 export const TOOLS = process.env.SWONAL_TOOLS_DIR || path.join(STATE_DIR, 'tools');
-const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LIMA_HOME = path.join(STATE_DIR, 'vm');
 const VM = 'b'; // short: the VM's socket path must stay under 104 characters
 

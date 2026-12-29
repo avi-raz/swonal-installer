@@ -2,10 +2,11 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { partialCopy } from './image.js';
 import { tidy } from './live.js';
 import type { Live } from './live.js';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';
 
 export type PhaseId = 'preflight' | 'backup' | 'patch' | 'flash' | 'firstboot' | 'install' | 'verify';
 /** waiting = nothing is wrong, the person has to do something and press the button again. */
@@ -51,7 +52,7 @@ export interface InstallerState {
   activePhase: PhaseId | null;
   lastError: string | null;
   device: { target: string; adbConnected: boolean; firmware: string | null };
-  backup: { dir: string | null; lastDir: string | null; verified: boolean; bootSha: string | null; files: { name: string; bytes: number; sha256: string }[] };
+  backup: { dir: string | null; lastDir: string | null; verified: boolean; bootSha: string | null; files: { name: string; bytes: number; sha256: string }[]; /** An interrupted copy in lastDir that can be finished. */ partial: { done: number; total: number } | null };
   patch: { outputPath: string | null; outputSha: string | null };
   /** Set just before the first write to the Tonal. From then on a new dump would not be stock. */
   flashStartedAt: string | null;
@@ -85,7 +86,7 @@ function emptyState(): InstallerState {
     activePhase: null,
     lastError: null,
     device: { target: '', adbConnected: false, firmware: null },
-    backup: { dir: null, lastDir: null, verified: false, bootSha: null, files: [] },
+    backup: { dir: null, lastDir: null, verified: false, bootSha: null, files: [], partial: null },
     patch: { outputPath: null, outputSha: null },
     flashStartedAt: null,
     phases: Object.fromEntries(ORDER.map((id) => [id, { id, status: 'idle', summary: '' }])) as unknown as Record<PhaseId, PhaseState>,
@@ -133,6 +134,7 @@ export class Store extends EventEmitter {
         s.phases[id].summary = id === 'flash' ? 'The installer closed during the flash. Do not use the Tonal yet: run Flash again.' : 'The installer closed while this step was running. Run it again.';
       }
     }
+    s.backup.partial = s.flashStartedAt ? null : partialCopy(s.backup.lastDir); // the drive decides, not the saved state
     if (!s.backup.verified) {
       for (const id of ['backup', 'patch'] as PhaseId[]) if (s.phases[id].status === 'passed') s.phases[id] = { id, status: 'idle', summary: '' };
     }

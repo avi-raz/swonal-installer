@@ -60,6 +60,28 @@ export function dumpProblems(dir: string): string[] {
   return problems;
 }
 
+/** Left in a folder whose first part no longer matches the Tonal, so it is never offered again. */
+export const STALE = 'cannot-be-continued.txt';
+
+/** An interrupted copy that is worth finishing: how much is there, or null. */
+export function partialCopy(dir: string | null): { done: number; total: number } | null {
+  if (!dir || !fs.existsSync(path.join(dir, 'gpt.bin')) || fs.existsSync(path.join(dir, STALE))) return null;
+  const parts = parseGpt(fs.readFileSync(path.join(dir, 'gpt.bin')));
+  if (!parts || !dumpProblems(dir).length) return null;
+  let done = 0;
+  let total = 0;
+  let worth = false;
+  for (const [name, want] of parts) {
+    const f = path.join(dir, `${name}.bin`);
+    const have = fs.existsSync(f) ? fs.statSync(f).size : 0;
+    total += want;
+    done += Math.min(have, want);
+    // scripts/copy-tonal.py reads anything up to 64 MiB again, and the last 32 MiB of a cut-off file.
+    if (want > 64 << 20 && have <= want && have > 96 << 20) worth = true;
+  }
+  return worth ? { done, total } : null;
+}
+
 /** Is this boot image stock, or already Magisk-patched? Same layout patch-tonal-boot.py reads. */
 export function bootKind(img: Buffer): 'stock' | 'patched' | 'invalid' | 'unknown' {
   if (img.length < 4096 || img.toString('latin1', 0, 8) !== 'ANDROID!') return 'invalid';

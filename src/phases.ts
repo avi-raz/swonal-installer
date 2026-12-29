@@ -2,12 +2,12 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BOOT_SIZE, bootKind, dumpProblems, sha256File } from './image.js';
+import { BOOT_SIZE, bootKind, dumpProblems, partialCopy, sha256File, STALE } from './image.js';
 import { StoppedError, beginRun, checkStopped, endCurrent, run, runStep, sleep } from './runner.js';
 import type { RunResult } from './runner.js';
 import { copied, Rate } from './live.js';
 import { ORDER, PHASE_META, STATE_DIR } from './state.js';
-import { KIOSK_APK, MAGISK_APK, magiskPatch, MTK_DIR, mtkEnv, PYTHON, setUpTools, SWONAL_UI_DIR, toolsReady } from './tools.js';
+import { APP, KIOSK_APK, MAGISK_APK, magiskPatch, MTK_DIR, mtkEnv, PYTHON, setUpTools, SWONAL_UI_DIR, toolsReady } from './tools.js';
 import type { Check, PhaseId, PhaseStatus, Store } from './state.js';
 
 const BACKUP_ROOT = process.env.SWONAL_BACKUP_DIR || path.join(os.homedir(), 'tonal-backup');
@@ -32,6 +32,8 @@ export interface RunPayload {
   confirm?: unknown;
   safety?: unknown;
   recheck?: unknown;
+  /** Finish the interrupted copy instead of starting a new one. */
+  resume?: unknown;
 }
 
 /** Why a phase may not start now, or null. Enforced here, not only by a greyed-out button. */
@@ -46,6 +48,7 @@ export function refusal(store: Store, id: PhaseId, payload: RunPayload): string 
     return 'The Tonal has already been written to, so a new copy would not be your stock software. Your original backup is kept as it is.';
   }
   if (id === 'backup' && payload.recheck) return s.backup.lastDir ? null : 'There is no copy to check yet.';
+  if (id === 'backup' && payload.resume && !partialCopy(s.backup.lastDir)) return 'There is no unfinished copy to continue. Start a new backup.';
   if (meta.safety.length && payload.safety !== true) return 'Tick every box first.';
   if (id === 'flash' && payload.confirm !== 'FLASH') return 'Type FLASH in capitals to confirm.';
   return null;
@@ -89,7 +92,8 @@ const DARK = 'The Tonal\'s screen stays dark while it is connected like this. Th
 const STAY = 'Leave the Tonal and the cable alone. Keep this Mac plugged in with the lid open.';
 
 /** Runs mtkclient. `connect` is the stage that waits for the Tonal; the work happens in the one after it. */
-async function mtk(store: Store, phase: PhaseId, args: string[], connect: number, working: string, onProgress?: (line: string) => void): Promise<RunResult> {
+async function mtk(store: Store, phase: PhaseId, args: string[], connect: number, working: string, more: { script?: string; env?: NodeJS.ProcessEnv; onProgress?: (line: string) => void; onLine?: (line: string) => void } = {}): Promise<RunResult> {
+  const script = more.script ?? 'mtk.py';
   args = [...args, '--serialport', 'DETECT']; // must come after the subcommand
   const look = () => {
     store.setPhase(phase, { summary: 'Waiting for the Tonal. Switch it on now.' });
@@ -103,12 +107,13 @@ async function mtk(store: Store, phase: PhaseId, args: string[], connect: number
     });
   };
   look();
-  const r = await runStep(store, phase, PYTHON, ['mtk.py', ...args], {
+  const r = await runStep(store, phase, PYTHON, [script, ...args], {
     cwd: MTK_DIR,
-    env: mtkEnv(),
-    label: `mtk.py ${args.join(' ')}`,
-    onProgress,
+    env: { ...mtkEnv(), ...more.env },
+    label: `${path.basename(script)} ${args.join(' ')}`,
+    onProgress: more.onProgress,
     onLine: (l) => {
+      more.onLine?.(l);
       if (/Sync error/.test(l)) endCurrent(); // comes before anything is read or written; it would wait forever
       else if (/Connection lost, waiting/.test(l)) look();
       else if (/Device detected/.test(l)) {
@@ -127,12 +132,13 @@ const restoreHint = (store: Store) =>
 // --- backup ----------------------------------------------------------------
 
 /** Reads progress off the disk: exact, and it does not depend on what mtkclient prints. */
-function watchCopy(store: Store, dir: string): NodeJS.Timeout {
+function watchCopy(store: Store, dir: string, copying: () => boolean): NodeJS.Timeout {
   const rate = new Rate();
   let last = 0;
   let moved = Date.now();
   let started = false;
   return setInterval(() => {
+    if (!copying()) return;
     let c: ReturnType<typeof copied>;
     try {
       c = copied(dir);
@@ -153,27 +159,47 @@ function watchCopy(store: Store, dir: string): NodeJS.Timeout {
     store.tell({
       done: c.done, total: c.total, unit: 'bytes', rate: rate.perSecond(), eta: rate.left(c.total),
       detail: now === 'userdata' ? 'Now copying userdata, by far the largest part. It stays on this one for most of the time.' : now ? `Now copying ${now}.` : 'Connected.',
-      ...(quiet >= 2 ? { warning: `Nothing new has arrived for ${quiet} minutes. If this does not change soon, press Stop, switch the Tonal off and start again.`, eta: undefined } : {}),
+      ...(quiet >= 2 ? { warning: `Nothing new has arrived for ${quiet} minutes. If this does not change soon, press Stop and switch the Tonal off. What is copied so far is kept.`, eta: undefined } : {}),
     });
   }, 1000);
 }
 
 async function backup(store: Store, payload: RunPayload): Promise<string> {
   let dir: string;
-  store.plan(payload.recheck ? ['Check every file'] : ['Connect to the Tonal', 'Copy every partition', 'Switch the Tonal off', 'Check every file']);
+  const resume = !!payload.resume && !payload.recheck;
+  store.plan(payload.recheck ? ['Check every file'] : ['Connect to the Tonal', ...(resume ? ['Compare with the earlier copy', 'Copy the rest'] : ['Copy every partition']), 'Switch the Tonal off', 'Check every file']);
   if (payload.recheck) {
     // A good copy wins over a newer one that failed.
     const b = store.get().backup;
     dir = b.verified && b.dir ? b.dir : b.lastDir!;
     store.log('backup', `Checking the existing copy in ${dir}`);
   } else {
-    if (freeGb() < NEEDED_GB) throw blocked(`Only ${freeGb()} GB is free and a backup needs ${NEEDED_GB} GB.`);
-    // Every run gets its own new folder, so no run can ever overwrite an earlier backup.
-    dir = path.join(BACKUP_ROOT, `dump-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+    const { lastDir } = store.get().backup;
+    const part = partialCopy(lastDir);
+    // A new copy leaves room for the VM and the like; the rest of one only needs what is missing.
+    const need = resume ? Math.ceil((part!.total - part!.done) / 1024 ** 3) + 5 : NEEDED_GB;
+    if (freeGb() < need) throw blocked(`Only ${freeGb()} GB is free and ${resume ? 'the rest of the backup' : 'a backup'} needs ${need} GB.${part && !resume ? ` The unfinished copy in ${lastDir} is taking up space.` : ''}`);
+    // Every new copy gets its own folder, so no run can ever overwrite an earlier backup.
+    dir = resume ? lastDir! : path.join(BACKUP_ROOT, `dump-${new Date().toISOString().replace(/[:.]/g, '-')}`);
     fs.mkdirSync(dir, { recursive: true });
     store.patchState({ backup: { ...store.get().backup, lastDir: dir } });
-    const watch = watchCopy(store, dir);
-    const r = await mtk(store, 'backup', ['rl', dir], 0, 'Copying the Tonal').finally(() => clearInterval(watch));
+    if (resume) store.log('backup', `Continuing the copy in ${dir}`);
+    let copying = !resume;
+    const watch = watchCopy(store, dir, () => copying);
+    const r = await mtk(store, 'backup', ['rl', dir], 0, resume ? 'Comparing with the earlier copy' : 'Copying the Tonal', {
+      script: path.join(APP, 'scripts', 'copy-tonal.py'),
+      env: resume ? { SWONAL_CONTINUE: '1' } : {},
+      onLine: (l) => {
+        if (!/^Earlier copy matches the Tonal/.test(l)) return;
+        copying = true;
+        store.setPhase('backup', { summary: 'Copying the rest' });
+        store.stage(2, 'Copying the rest', { detail: 'The earlier copy still matches the Tonal.', reminder: STAY });
+      },
+    }).finally(() => clearInterval(watch));
+    if (r.code === 4) {
+      fs.writeFileSync(path.join(dir, STALE), 'The Tonal changed after this copy was interrupted, so it cannot be finished. It is safe to delete this folder.\n');
+      throw failed('The Tonal has changed since the first part was copied, usually because it started up normally in between. The two parts would not fit together, so this copy cannot be continued. Start a new backup.');
+    }
     if (!r.ok) throw failed('The copy did not finish. Nothing on the Tonal was changed, and earlier backups are untouched.', RECONNECT);
   }
 
@@ -183,7 +209,7 @@ async function backup(store: Store, payload: RunPayload): Promise<string> {
   if (!payload.recheck) store.tell({ stages: store.live!.stages.map((x, i) => (i === last - 1 ? { ...x, state: 'do' } : x)) });
   const problems = dumpProblems(dir);
   problems.forEach((p) => store.log('backup', `! ${p}`));
-  if (problems.length) throw failed(`The copy is not complete: ${problems.slice(0, 3).join('; ')}${problems.length > 3 ? `; and ${problems.length - 3} more in the log` : ''}. Start a new backup.`);
+  if (problems.length) throw failed(`The copy is not complete: ${problems.slice(0, 3).join('; ')}${problems.length > 3 ? `; and ${problems.length - 3} more in the log` : ''}.${partialCopy(dir) ? '' : ' Start a new backup.'}`);
 
   const kind = bootKind(fs.readFileSync(path.join(dir, 'boot.bin')));
   if (kind === 'invalid') throw failed('boot.bin is not an Android boot image, so this copy cannot be trusted. Start a new backup.');
@@ -213,7 +239,7 @@ async function backup(store: Store, payload: RunPayload): Promise<string> {
 
   const bootSha = files.find((f) => f.name === 'boot.bin')!.sha256;
   const changed = bootSha !== store.get().backup.bootSha;
-  store.patchState({ backup: { dir, lastDir: dir, verified: true, bootSha, files } });
+  store.patchState({ backup: { dir, lastDir: dir, verified: true, bootSha, files, partial: null } });
   if (changed && !store.get().flashStartedAt) {
     store.patchState({ patch: { outputPath: null, outputSha: null } });
     store.resetPhase('patch');
@@ -272,9 +298,11 @@ async function flash(store: Store): Promise<string> {
 
   store.patchState({ flashStartedAt: store.get().flashStartedAt ?? new Date().toISOString() });
   store.log('flash', restoreHint(store));
-  const r = await mtk(store, 'flash', ['w', 'boot', outputPath], 1, 'Writing. Do not switch the Tonal off', (l) => {
-    const pct = l.match(/\|\s*([\d.]+)%/)?.[1];
-    if (pct) store.tell({ done: Number(pct), total: 100, unit: undefined });
+  const r = await mtk(store, 'flash', ['w', 'boot', outputPath], 1, 'Writing. Do not switch the Tonal off', {
+    onProgress: (l) => {
+      const pct = l.match(/\|\s*([\d.]+)%/)?.[1];
+      if (pct) store.tell({ done: Number(pct), total: 100, unit: undefined });
+    },
   });
   // mtkclient exits 0 even when the write failed, so only its own "Wrote" line counts.
   if (!r.ok || !/^Wrote .+ to sector \d+/m.test(r.out) || /Failed to write/.test(r.out)) {
@@ -493,7 +521,7 @@ export async function runPhase(store: Store, id: PhaseId, payload: RunPayload = 
     status = err instanceof Halt ? err.status : 'failed';
     fix = err instanceof Halt ? err.fix : undefined;
     summary = err.message;
-    if (err instanceof StoppedError) summary = id === 'flash' ? 'Stopped. If writing had begun, the boot image may be incomplete: run Flash again before using the Tonal.' : id === 'backup' ? `Stopped. Nothing on the Tonal was changed. ${DARK}` : 'Stopped.';
+    if (err instanceof StoppedError) summary = id === 'flash' ? 'Stopped. If writing had begun, the boot image may be incomplete: run Flash again before using the Tonal.' : id === 'backup' ? `Stopped. Nothing on the Tonal was changed.${partialCopy(store.get().backup.lastDir) ? '' : ` ${DARK}`}` : 'Stopped.';
     else if (!(err instanceof Halt)) {
       summary = `Unexpected error: ${err.message}`;
       store.log(id, `! ${err.stack}`);
@@ -501,6 +529,11 @@ export async function runPhase(store: Store, id: PhaseId, payload: RunPayload = 
   }
   awake.kill();
   store.endLive();
+  if (id === 'backup') {
+    const { backup, flashStartedAt } = store.get();
+    const partial = flashStartedAt ? null : partialCopy(backup.lastDir);
+    store.patchState({ backup: { ...backup, partial } });
+  }
   store.setPhase(id, { status, summary, fix, endedAt: new Date().toISOString() });
   store.log(id, `=== ${id} ${status}: ${summary}`);
   store.patchState({ activePhase: null, lastError: status === 'failed' || status === 'blocked' ? `${id}: ${summary}` : null });

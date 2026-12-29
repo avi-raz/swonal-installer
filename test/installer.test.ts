@@ -8,7 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { BOOT_SIZE, bootKind, dumpProblems, parseGpt, sha256File } from '../src/image.js';
+import { BOOT_SIZE, bootKind, dumpProblems, parseGpt, partialCopy, sha256File } from '../src/image.js';
 import { copied, Rate, tidy } from '../src/live.js';
 import { PARTS, stamp } from '../src/parts.js';
 
@@ -80,6 +80,7 @@ before(async () => {
   fs.symlinkSync(execFileSync('/usr/bin/which', ['python3'], { encoding: 'utf8' }).trim(), path.join(tools, 'python', 'bin', 'python3.12'));
   execFileSync('python3', ['test/fake-boot.py', file('stock.img')]);
   fs.writeFileSync(file('gpt.bin'), gpt([['boot', BOOT_SIZE], ['metadata', 4096]]));
+  fs.writeFileSync(file('big-gpt.bin'), gpt([['boot', BOOT_SIZE], ['metadata', 4096], ['userdata', 200 << 20]]));
   fs.writeFileSync(path.join(tools, 'mtkclient', 'mtk.py'), `
 import sys, time, shutil, os
 mode = open('mode').read()
@@ -89,6 +90,16 @@ print(); print('Device detected :)')
 if mode == 'hang': time.sleep(60)
 if mode == 'sync':
     print('Preloader - \\x1b[31mSync error. Please power off the device and retry.\\x1b[0m'); time.sleep(60)
+if sys.argv[1] == 'rl' and mode in ('cut', 'rest', 'changed'):
+    d = sys.argv[2]; again = os.environ.get('SWONAL_CONTINUE')
+    if mode == 'changed': os._exit(4)
+    if mode == 'rest':
+        assert again and os.path.getsize(d + '/userdata.bin') == 120 << 20
+        print('Earlier copy matches the Tonal (9 samples). Continuing.')
+        open(d + '/metadata.bin', 'wb').write(b'm' * 4096); os.truncate(d + '/userdata.bin', 200 << 20); sys.exit(0)
+    assert not again
+    shutil.copy(${JSON.stringify(file('big-gpt.bin'))}, d + '/gpt.bin'); shutil.copy(${JSON.stringify(file('stock.img'))}, d + '/boot.bin')
+    open(d + '/userdata.bin', 'wb').truncate(120 << 20); os._exit(1)
 if sys.argv[1] == 'rl':
     d = sys.argv[2]
     shutil.copy(${JSON.stringify(file('gpt.bin'))}, d); shutil.copy(${JSON.stringify(file('stock.img'))}, d + '/boot.bin')
@@ -168,6 +179,37 @@ test('another run never touches an earlier backup', async () => {
   assert.equal(await sha256File(path.join(first, 'boot.bin')), sum);
 });
 
+test('an interrupted copy can be continued, also after closing the app', async () => {
+  assert.match((await call('POST', '/api/run/backup', { safety: true, resume: true })).json.error, /no unfinished copy/);
+  mode('cut');
+  let s = await run('backup');
+  assert.equal(s.phases.backup.status, 'failed');
+  assert.deepEqual(s.backup.partial, { done: BOOT_SIZE + (120 << 20), total: BOOT_SIZE + 4096 + (200 << 20) });
+  const half = s.backup.lastDir;
+  await stopServer();
+  editState((st) => delete st.backup.partial); // as saved by 0.2 and 0.3
+  await startServer();
+  assert.ok((await state()).backup.partial);
+  mode('rest');
+  s = await run('backup', { resume: true });
+  assert.equal(s.phases.backup.status, 'passed', s.phases.backup.summary);
+  assert.equal(s.backup.dir, half);
+  assert.equal(s.backup.partial, null);
+});
+
+test('a copy the Tonal no longer matches is never offered again', async () => {
+  mode('cut');
+  await run('backup');
+  mode('changed');
+  const s = await run('backup', { resume: true });
+  assert.equal(s.phases.backup.status, 'failed');
+  assert.match(s.phases.backup.summary, /has changed since the first part was copied/);
+  assert.equal(s.backup.partial, null);
+  assert.equal(partialCopy(s.backup.lastDir), null);
+  assert.equal(s.backup.verified, true); // the earlier good backup still counts
+  assert.equal((await call('POST', '/api/run/backup', { safety: true, resume: true })).status, 400);
+});
+
 test('Stop works, and a restart does not leave a step stuck', async () => {
   mode('hang');
   await call('POST', '/api/run/backup', { safety: true });
@@ -204,6 +246,15 @@ test('the bundled mtkclient connects to a pretend Tonal', { skip: !fs.existsSync
     const out = execFileSync('build/parts/python/bin/python3.12', ['-B', 'test/fake-tonal.py', bundled, c], { encoding: 'utf8' });
     assert.match(out, c === 'lost' ? /can reconnect/ : /first command ok/, `${c}: ${out}`);
   }
+});
+
+test('continuing gives an exact copy, or refuses', { skip: !fs.existsSync(bundled) && 'run npm run parts first' }, () => {
+  const copy = (c: string) => execFileSync('build/parts/python/bin/python3.12', ['-B', 'test/fake-copy.py', bundled, c], { encoding: 'utf8' });
+  assert.match(copy('fresh'), /identical: True/);
+  for (const c of ['cut', 'late']) assert.match(copy(c), /prefix good: True[^]*exit 0 Earlier.*identical: True/, c);
+  assert.match(copy('shifted'), /exit 4 Cannot continue/);
+  assert.match(copy('booted'), /exit 4 Cannot continue.*untouched: True/);
+  assert.match(copy('small'), /identical: True/);
 });
 
 test('a failed write is never reported as a success', async () => {

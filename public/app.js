@@ -103,6 +103,13 @@ function stepView(m) {
     return out;
   }
 
+  const partial = m.id === 'backup' && p.status !== 'passed' && state.backup.partial;
+  const pct = partial && Math.floor((100 * partial.done) / partial.total);
+  if (partial) {
+    out.push(h('div', { className: 'note info' }, icon('waiting'), h('div', {}, h('strong', {}, `${pct}% is already copied`),
+      h('p', {}, `${size(partial.done)} of ${size(partial.total)} is on this Mac, and the backup can continue from there. Keep the Tonal switched off until the app asks for it. If it starts up normally, its data changes and the backup has to start over.`))));
+  }
+
   if (m.safety.length) {
     const title = m.id === 'preflight' ? 'Before you start' : 'The motor powers up in this step';
     out.push(
@@ -125,12 +132,13 @@ function stepView(m) {
     out.push(h('label', { className: 'field' }, 'Type FLASH to confirm', input));
   }
 
-  const go = h('button', { className: m.destructive ? 'primary danger' : 'primary', disabled: busy, onclick: () => start(m, d) }, p.status === 'idle' ? m.action : p.status === 'waiting' ? 'Continue' : 'Run again');
+  const go = h('button', { className: m.destructive ? 'primary danger' : 'primary', disabled: busy, onclick: () => start(m, d, partial ? { resume: true } : {}) }, partial ? 'Continue backup' : p.status === 'idle' ? m.action : p.status === 'waiting' ? 'Continue' : 'Run again');
   go.dataset.key = `go-${m.id}`;
-  const recheck = m.id === 'backup' && p.status !== 'passed' && state.backup.lastDir && h('button', { disabled: busy, onclick: () => start(m, d, { recheck: true }) }, state.backup.verified ? 'Use the earlier good copy' : 'Check the last copy again');
+  const fresh = partial && h('button', { disabled: busy, onclick: () => confirm('Copy everything again from the beginning? The part already copied will not be used.') && start(m, d) }, 'Start over');
+  const recheck = m.id === 'backup' && p.status !== 'passed' && state.backup.lastDir && (state.backup.verified || !partial) && h('button', { disabled: busy, onclick: () => start(m, d, { recheck: true }) }, state.backup.verified ? 'Use the earlier good copy' : 'Check the last copy again');
   const err = h('p', { className: 'error' }, d.error);
   err.setAttribute('role', 'alert');
-  out.push(h('div', { className: 'actions' }, go, recheck), err);
+  out.push(h('div', { className: 'actions' }, go, fresh, recheck), err);
   return out;
 }
 
@@ -265,7 +273,9 @@ function connect() {
     const s = await (await fetch('/api/state')).json();
     ({ state, meta, live } = s);
     $('offline').hidden = true;
-    shown = null;
+    const was = picked && shown;
+    shown = null; // load the log again
+    if (was) show(was);
     render();
   };
   ws.onmessage = (ev) => {

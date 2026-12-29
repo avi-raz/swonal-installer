@@ -15,6 +15,12 @@ Public repo: no names, addresses or credentials.
 - **Everything inside is signed one by one** (innermost first). Node needs JIT, Python needs DYLD variables for
   libusb, limactl needs the virtualization entitlement; without them they fail only once signed.
 - **Notarization looks inside .gz files too.** Lima's unsigned Mac guest agent got 0.2.0 refused, so `fetch-parts.ts` deletes it.
+- **An interrupted backup is finished in place, in one connection** (`scripts/copy-tonal.py`; every mtkclient command needs its own power
+  cycle, so compare and copy cannot be two commands). It re-reads samples of the big partitions first and writes nothing unless all match.
+  The first MiB of `userdata` is always one of them: a normal startup rewrites the filesystem header there, so it gives a restart away.
+  The last block with data in it is another: if anything went missing earlier, it is out of place. Not yet tried on a real Tonal.
+- **mtkclient ignores data that arrives late** and keeps copying shifted bytes, then reports success (proven with `test/fake-copy.py`).
+  `copy-tonal.py` replaces its file writer for every backup and stops at the gap. It only covers the "legacy" mode the MT8163 uses.
 - **Progress comes first, the log is secondary.** `src/live.ts` holds what the screen shows; the backup's percentage is read off the disk
   against the Tonal's partition table, not from mtkclient's output. Steps that cannot be measured show elapsed time, never an invented
   percentage. `tidy()` hides mtkclient's phone advice on screen only; the file in `logs/` keeps every line.
