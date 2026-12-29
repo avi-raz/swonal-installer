@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { BOOT_SIZE, bootKind, dumpProblems, parseGpt, sha256File } from '../src/image.js';
+import { copied, Rate, tidy } from '../src/live.js';
 import { PARTS, stamp } from '../src/parts.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swonal-'));
@@ -159,7 +160,11 @@ test('another run never touches an earlier backup', async () => {
   const sum = await sha256File(path.join(first, 'boot.bin'));
   mode('short');
   const s = await run('backup');
+  assert.equal(s.phases.backup.status, 'failed');
   assert.equal(s.backup.dir, first);
+  const again = await run('backup', { recheck: true });
+  assert.equal(again.phases.backup.status, 'passed');
+  assert.equal(again.backup.dir, first);
   assert.equal(await sha256File(path.join(first, 'boot.bin')), sum);
 });
 
@@ -171,7 +176,7 @@ test('Stop works, and a restart does not leave a step stuck', async () => {
   await wait(800);
   let s = await state();
   assert.equal(s.activePhase, null);
-  assert.equal(s.phases.backup.summary, 'Stopped.');
+  assert.match(s.phases.backup.summary, /^Stopped\. Nothing on the Tonal was changed/);
   await call('POST', '/api/run/backup', { safety: true });
   await wait(500);
   await stopServer();
@@ -188,6 +193,7 @@ test('a sync error ends the step at once and says so', async () => {
   const s = await run('backup');
   assert.equal(s.phases.backup.status, 'failed');
   assert.match(s.phases.backup.summary, /Sync error.*Nothing was read or written/);
+  assert.equal(s.phases.backup.fix.length, 3);
   assert.ok(Date.now() - started < 10_000);
   assert.ok((await call('GET', '/api/log/backup')).json.lines.includes('Preloader - Sync error. Please power off the device and retry.'));
 });
@@ -231,4 +237,29 @@ test('refuses an image that changed after it was built', async () => {
   const s = await run('flash', { confirm: 'FLASH' });
   assert.equal(s.phases.flash.status, 'blocked');
   assert.match(s.phases.flash.summary, /changed since it was built/);
+});
+
+test('time left comes from recent speed, and waits for enough data', () => {
+  const r = new Rate(60_000, 20_000);
+  r.add(0, 0);
+  r.add(10_000_000, 5_000);
+  assert.equal(r.left(100e6), undefined);
+  for (let t = 10; t <= 600; t += 10) r.add(t * 3e6, t * 1000); // 3 MB/s
+  assert.equal(Math.round(r.perSecond()!), 3e6);
+  assert.equal(Math.round(r.left(30e9)!), (30e9 - 1.8e9) / 3e6);
+});
+
+test('progress is measured against the partition table', () => {
+  const d = file('partial');
+  fs.mkdirSync(d);
+  assert.equal(copied(d), null);
+  fs.copyFileSync(file('gpt.bin'), path.join(d, 'gpt.bin'));
+  fs.writeFileSync(path.join(d, 'boot.bin'), Buffer.alloc(1000));
+  assert.deepEqual(copied(d), { done: 1000, total: BOOT_SIZE + 4096 });
+});
+
+test('phone advice is hidden on screen but real messages are not', () => {
+  for (const l of ['Port - Hint:', 'Power off the phone before connecting.', '...........', '..........Preloader']) assert.equal(tidy(l), null);
+  assert.equal(tidy('Preloader - [LIB]: Status: Handshake failed, retrying...'), 'No Tonal on USB yet, still looking');
+  for (const l of ['Preloader - [LIB]: Sync error. Please power off the device and retry.', 'DeviceClass - Detected 0xe8d:0x2000 device at: /dev/cu.usbmodem112400']) assert.equal(tidy(l), l);
 });

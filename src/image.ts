@@ -6,12 +6,15 @@ import zlib from 'node:zlib';
 export const BOOT_SIZE = 16777216; // the boot partition is exactly 16 MiB on a Tonal V1
 
 /** Hash as a stream: userdata.bin is ~25 GB and fs.readFileSync refuses anything over 2 GiB. */
-export function sha256File(file: string): Promise<string> {
+export function sha256File(file: string, onBytes: (n: number) => void = () => {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const h = crypto.createHash('sha256');
     fs.createReadStream(file, { highWaterMark: 4 << 20 })
       .on('error', reject)
-      .on('data', (d) => h.update(d))
+      .on('data', (d) => {
+        h.update(d);
+        onBytes(d.length);
+      })
       .on('end', () => resolve(h.digest('hex')));
   });
 }

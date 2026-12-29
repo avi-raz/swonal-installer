@@ -82,9 +82,30 @@ button:disabled { opacity: .45; cursor: default; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .error { color: var(--red); margin-top: 10px; min-height: 1.5em; }
 
+.time { color: var(--dim); font-size: 14px; margin-top: 4px; }
+.note ol, .callout ol { margin: 8px 0 0; padding-left: 20px; }
+.note li, .callout li { padding: 2px 0; }
+
+#live { margin-top: 16px; padding: 18px; border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; gap: 12px; }
+.livehead { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; font-size: 19px; line-height: 1.3; }
+.livehead strong { font-weight: 600; }
+.bar { height: 10px; border-radius: 5px; background: color-mix(in srgb, var(--text) 10%, transparent); overflow: hidden; }
+.bar i { display: block; height: 100%; min-width: 4px; background: var(--blue); }
+.nums { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; font-size: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.callout { padding: 11px 14px; border-radius: 8px; background: var(--side); }
+.callout.warn { background: color-mix(in srgb, var(--amber) 13%, transparent); }
+.stages { list-style: none; margin: 0; padding: 0; }
+.stages li { display: flex; align-items: center; gap: 10px; padding: 5px 0; color: var(--dim); }
+.stages .active, .stages .do { color: var(--text); font-weight: 600; }
+
 .log { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-.log header { display: flex; justify-content: space-between; padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--dim); }
-.log h3 { font-size: 13px; font-weight: 600; }
+.log summary { display: flex; gap: 16px; padding: 9px 14px; font-size: 13px; color: var(--dim); cursor: pointer; list-style: none; }
+.log summary::-webkit-details-marker { display: none; }
+.log summary span:first-child { flex: none; font-weight: 600; }
+.log summary span:first-child::before { content: "\203A"; display: inline-block; width: 14px; }
+.log[open] summary span:first-child::before { transform: rotate(90deg); }
+.log[open] summary { border-bottom: 1px solid var(--line); }
+#lastline { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 .log pre { margin: 0; height: 260px; overflow: auto; padding: 10px 14px; font: 12px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .log .cmd { color: var(--blue); } .log .err { color: var(--red); }
 

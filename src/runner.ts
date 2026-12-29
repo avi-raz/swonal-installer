@@ -70,7 +70,7 @@ export function runStep(
   phase: PhaseId,
   cmd: string,
   args: string[],
-  opts: { cwd?: string; env?: NodeJS.ProcessEnv; label?: string; onLine?: (line: string) => void } = {},
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; label?: string; onLine?: (line: string) => void; onProgress?: (line: string) => void } = {},
 ): Promise<RunResult> {
   checkStopped();
   return new Promise((resolve, reject) => {
@@ -102,7 +102,10 @@ export function runStep(
         buf = parts.pop()!;
         for (let i = 0; i < parts.length; i += 2) {
           if (!parts[i].trim()) continue;
-          if (parts[i + 1] === '\r') store.progress(phase, parts[i]);
+          if (parts[i + 1] === '\r') {
+            store.progress(phase, parts[i]);
+            opts.onProgress?.(parts[i]);
+          }
           else line(parts[i]);
         }
         if (buf.trim()) idle = setTimeout(() => store.progress(phase, buf.trimEnd()), 500);

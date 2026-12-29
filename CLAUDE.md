@@ -15,5 +15,8 @@ Public repo: no names, addresses or credentials.
 - **Everything inside is signed one by one** (innermost first). Node needs JIT, Python needs DYLD variables for
   libusb, limactl needs the virtualization entitlement; without them they fail only once signed.
 - **Notarization looks inside .gz files too.** Lima's unsigned Mac guest agent got 0.2.0 refused, so `fetch-parts.ts` deletes it.
+- **Progress comes first, the log is secondary.** `src/live.ts` holds what the screen shows; the backup's percentage is read off the disk
+  against the Tonal's partition table, not from mtkclient's output. Steps that cannot be measured show elapsed time, never an invented
+  percentage. `tidy()` hides mtkclient's phone advice on screen only; the file in `logs/` keeps every line.
 - Never flash a Tonal without its owner present. Tests use stand-in tools and cannot reach a device.
 - The version is in two places: `package.json` and `VERSION` in `src/state.ts`.

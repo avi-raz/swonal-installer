@@ -34,7 +34,7 @@ app.use(express.static(path.join(path.dirname(fileURLToPath(import.meta.url)), '
 
 const isPhase = (id: string): id is PhaseId => (ORDER as string[]).includes(id);
 
-app.get('/api/state', (_req, res) => res.json({ state: store.get(), meta: PHASE_META, stateDir: STATE_DIR }));
+app.get('/api/state', (_req, res) => res.json({ state: store.get(), live: store.live, meta: PHASE_META, stateDir: STATE_DIR }));
 
 app.get('/api/log/:id', (req, res) => {
   if (!isPhase(req.params.id)) return void res.status(404).json({ error: 'unknown step' });
@@ -74,6 +74,7 @@ const broadcast = (msg: unknown) => {
   wss.clients.forEach((c) => c.readyState === 1 && c.send(s));
 };
 store.on('log', (e) => broadcast({ type: 'log', ...e }));
+store.on('live', (live) => broadcast({ type: 'live', live }));
 store.on('state', (state) => broadcast({ type: 'state', state }));
 
 server.on('error', (e: NodeJS.ErrnoException) => {

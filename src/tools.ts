@@ -100,7 +100,9 @@ export async function magiskPatch(store: Store, work: string): Promise<boolean> 
   fs.copyFileSync(path.join(work, 'boot.bin'), path.join(inside, 'boot.bin'));
   fs.copyFileSync(path.join(APP, 'scripts', 'magisk-patch.sh'), path.join(inside, 'magisk-patch.sh'));
   try {
+    store.stage(1, 'Starting the Linux helper', { detail: 'Usually 5 to 30 seconds.' });
     if (!(await vmStart(store, 'patch'))) return false;
+    store.stage(2, 'Adding Magisk to the image');
     // Files go in and out through pipes. Paths are passed as arguments, never pasted into the script.
     const r = await runStep(store, 'patch', '/bin/bash', ['-c',
       'set -euo pipefail; L="$1"; V="$2"; W="$3"; ' +
@@ -121,20 +123,24 @@ export const toolsReady = () => PARTS.every(isInstalled);
 
 export async function setUpTools(store: Store): Promise<Check[]> {
   const checks: Check[] = [];
+  const steps = PARTS.length + 3;
   const show = (c: Check) => {
     checks.push(c);
+    store.tell({ done: checks.length, total: steps, unit: 'items' });
     store.setPhase('preflight', { checks: [...checks] });
   };
   fs.mkdirSync(TOOLS, { recursive: true });
   for (const part of PARTS) {
     if (!isInstalled(part)) {
       store.setPhase('preflight', { summary: `Setting up ${part.label}.` });
+      store.tell({ detail: part.id === 'adb' ? 'Downloading the Android tools from Google, 17 MB.' : `Unpacking ${part.label}.` });
       await installPart(store, part);
     }
     show({ id: part.id, label: part.label, status: 'pass', detail: part.version });
   }
 
   store.setPhase('preflight', { summary: 'Testing each tool on this Mac.' });
+  store.tell({ detail: 'Testing each tool on this Mac.' });
   const test = async (id: string, label: string, ok: boolean, detail: string, remedy: string) => show({ id, label, status: ok ? 'pass' : 'fail', detail: ok ? 'works' : detail, remedy: ok ? undefined : remedy });
   const adb = await run('adb', ['version']);
   await test('t-adb', 'Test: Android tools', adb.ok, adb.out, 'Send this message to whoever is helping you.');

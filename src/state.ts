@@ -2,8 +2,10 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { tidy } from './live.js';
+import type { Live } from './live.js';
 
-export const VERSION = '0.2.2';
+export const VERSION = '0.3.0';
 
 export type PhaseId = 'preflight' | 'backup' | 'patch' | 'flash' | 'firstboot' | 'install' | 'verify';
 /** waiting = nothing is wrong, the person has to do something and press the button again. */
@@ -24,6 +26,8 @@ export interface PhaseMeta {
   blurb: string;
   action: string;
   destructive: boolean;
+  /** How long it takes, in words. */
+  time: string;
   /** Ticked by the person before the step can start. The server enforces it. */
   safety: string[];
 }
@@ -33,6 +37,8 @@ export interface PhaseState {
   status: PhaseStatus;
   summary: string;
   checks?: Check[];
+  /** What to do about a problem, in order. */
+  fix?: string[];
   startedAt?: string;
   endedAt?: string;
 }
@@ -55,13 +61,13 @@ export interface InstallerState {
 const LIVE = ['Front panel closed, all 4 screws in, USB cable routed out', 'Both arms folded in', 'Everyone is standing clear of the machine'];
 
 export const PHASE_META: PhaseMeta[] = [
-  { id: 'preflight', nav: 'Set up', title: 'Set up this Mac', blurb: 'Unpacks and tests everything the other steps need. It is all inside this app, except one 17 MB download from Google.', action: 'Set up', destructive: false, safety: ['I accept the Android SDK terms (developer.android.com/studio/terms), which Google requires for its Android tools'] },
-  { id: 'backup', nav: 'Back up', title: 'Back up the Tonal', blurb: 'Copies every partition to this Mac. If the Mac asks to allow the accessory, choose Allow. About 30 GB, 2.5 to 3 hours. Keep the Mac plugged in with the lid open. This copy is your only way back to stock.', action: 'Start backup', destructive: false, safety: LIVE },
-  { id: 'patch', nav: 'Build boot image', title: 'Build the boot image', blurb: 'Patches a copy of your boot partition on this Mac. Nothing is written to the Tonal.', action: 'Build image', destructive: false, safety: [] },
-  { id: 'flash', nav: 'Flash', title: 'Flash the boot image', blurb: 'Writes the patched image to the Tonal. This is the first step that changes the machine.', action: 'Flash the Tonal', destructive: true, safety: ['The backup is also copied to a second drive', ...LIVE] },
-  { id: 'firstboot', nav: 'First boot', title: 'First boot', blurb: 'Finishes Magisk setup, turns off Tonal updates and switches on Wi-Fi access. Turn the Tonal on normally with the USB cable still connected.', action: 'Set up', destructive: false, safety: [] },
-  { id: 'install', nav: 'Install', title: 'Install swonal-ui', blurb: 'Installs the kiosk, Termux and the motor daemon over Wi-Fi.', action: 'Install', destructive: false, safety: [] },
-  { id: 'verify', nav: 'Verify', title: 'Verify', blurb: 'Checks the daemon, the motor firmware, and that everything starts again after a restart.', action: 'Verify', destructive: false, safety: [] },
+  { id: 'preflight', nav: 'Set up', title: 'Set up this Mac', blurb: 'Unpacks and tests everything the other steps need. It is all inside this app, except one 17 MB download from Google.', action: 'Set up', destructive: false, time: 'Under a minute, plus a 17 MB download', safety: ['I accept the Android SDK terms (developer.android.com/studio/terms), which Google requires for its Android tools'] },
+  { id: 'backup', nav: 'Back up', title: 'Back up the Tonal', blurb: 'Copies every partition to this Mac. This copy is your only way back to stock. Start with the Tonal switched off and the USB cable connected.', action: 'Start backup', destructive: false, time: '2.5 to 3 hours for about 30 GB', safety: LIVE },
+  { id: 'patch', nav: 'Build boot image', title: 'Build the boot image', blurb: 'Patches a copy of your boot partition on this Mac. Nothing is written to the Tonal.', action: 'Build image', destructive: false, time: 'Under a minute', safety: [] },
+  { id: 'flash', nav: 'Flash', title: 'Flash the boot image', blurb: 'Writes the patched image to the Tonal. This is the first step that changes the machine. Start with the Tonal switched off and the USB cable connected.', action: 'Flash the Tonal', destructive: true, time: 'A few minutes', safety: ['The backup is also copied to a second drive', ...LIVE] },
+  { id: 'firstboot', nav: 'First boot', title: 'First boot', blurb: 'Finishes Magisk setup, turns off Tonal updates and switches on Wi-Fi access. Turn the Tonal on normally with the USB cable still connected.', action: 'Set up', destructive: false, time: 'A few minutes. It stops when it needs you to do something on the Tonal', safety: [] },
+  { id: 'install', nav: 'Install', title: 'Install swonal-ui', blurb: 'Installs the kiosk, Termux and the motor daemon over Wi-Fi.', action: 'Install', destructive: false, time: 'Depends on your internet speed', safety: [] },
+  { id: 'verify', nav: 'Verify', title: 'Verify', blurb: 'Checks the daemon, the motor firmware, and that everything starts again after a restart.', action: 'Verify', destructive: false, time: 'Under a minute', safety: [] },
 ];
 export const ORDER = PHASE_META.map((m) => m.id);
 
@@ -88,6 +94,7 @@ function emptyState(): InstallerState {
 
 export class Store extends EventEmitter {
   private state: InstallerState;
+  live: Live | null = null;
   private lastProgress = { shown: 0, filed: 0 };
 
   constructor() {
@@ -119,7 +126,7 @@ export class Store extends EventEmitter {
     for (const id of ORDER) {
       const p = old.phases?.[id];
       if (!p) continue;
-      s.phases[id] = { id, status: p.status, summary: p.summary, checks: p.checks, startedAt: p.startedAt, endedAt: p.endedAt };
+      s.phases[id] = { id, status: p.status, summary: p.summary, checks: p.checks, fix: p.fix, startedAt: p.startedAt, endedAt: p.endedAt };
       // Nothing can still be running: this process has only just started.
       if (p.status === 'running') {
         s.phases[id].status = 'failed';
@@ -151,7 +158,34 @@ export class Store extends EventEmitter {
 
   log(phase: PhaseId, line: string): void {
     fs.appendFileSync(this.logPath(phase), `${new Date().toISOString()} ${line}\n`);
-    this.emit('log', { phase, line });
+    this.show(phase, line, false);
+  }
+
+  private show(phase: PhaseId, raw: string, progress: boolean): void {
+    const line = tidy(raw);
+    if (line !== null) this.emit('log', { phase, line, progress });
+  }
+
+  /** Start showing progress: the stages this step will go through. */
+  plan(labels: string[]): void {
+    this.live = { title: 'Starting', detail: '', since: Date.now(), stages: labels.map((label) => ({ label, state: 'todo' })) };
+    this.emit('live', this.live);
+  }
+  /** Move to a stage. Everything about the previous one is dropped. */
+  stage(n: number, title: string, more: Partial<Live> = {}): void {
+    const stages = this.live!.stages.map((s, i) => ({ ...s, state: i < n ? ('done' as const) : i === n ? ('active' as const) : ('todo' as const) }));
+    this.live = { title, detail: '', since: Date.now(), stages, ...more };
+    this.emit('live', this.live);
+  }
+  /** Update the stage on screen. */
+  tell(more: Partial<Live>): void {
+    if (!this.live) return;
+    this.live = { ...this.live, ...more };
+    this.emit('live', this.live);
+  }
+  endLive(): void {
+    this.live = null;
+    this.emit('live', null);
   }
 
   /** A line that replaces the previous one on screen; saved to the file only every 30 s. */
@@ -163,7 +197,7 @@ export class Store extends EventEmitter {
     }
     if (now - this.lastProgress.shown > 250) {
       this.lastProgress.shown = now;
-      this.emit('log', { phase, line, progress: true });
+      this.show(phase, line, true);
     }
   }
 
@@ -177,7 +211,7 @@ export class Store extends EventEmitter {
     const buf = Buffer.alloc(size - start);
     fs.readSync(fd, buf, 0, buf.length, start);
     fs.closeSync(fd);
-    const lines = buf.toString('utf8').split('\n').filter(Boolean).map((l) => l.replace(/^\S+Z /, ''));
+    const lines = buf.toString('utf8').split('\n').filter(Boolean).map((l) => tidy(l.replace(/^\S+Z /, ''))).filter((l) => l !== null);
     const from = lines.lastIndexOf(`=== ${phase} started ===`);
     return lines.slice(from < 0 ? 0 : from);
   }

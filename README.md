@@ -1,5 +1,9 @@
 # Swonal Installer
 
+**This is an unofficial Mac installer for [swonal-ui](https://github.com/brombomb/swonal-ui) by brombomb and its contributors.** The kiosk,
+the motor daemon, the boot patcher and the runbook this app follows are theirs. If it helps you, star and thank the original project.
+They have not checked this app, so report problems with the installer here, not there.
+
 A Mac app that walks a Tonal V1 through the whole swonal-ui journey, one step at a time:
 **set up, back up, build the boot image, flash, first boot, install, verify.**
 
@@ -24,6 +28,9 @@ not let others pass on, so Set up downloads them from Google.
 
 ## The steps
 
+Each step shows what is happening, how far along it is and what to do next. The backup shows the time left. The technical log is
+there if you want it, closed until you open it.
+
 1. **Set up** copies the tools into the app's own folder and tests that each one runs.
 2. **Back up** reads every partition over USB (about 30 GB, 2.5 to 3 hours) and checks each file against
    the Tonal's own partition table. Every run gets its own folder, so a backup is never overwritten.
@@ -36,13 +43,17 @@ not let others pass on, so Set up downloads them from Google.
 
 ## Status
 
-The app, setup, boot image pipeline and safety checks are tested, using a stand-in boot image. **No step
-has yet been completed on a real Tonal.**
+The app, setup, boot image pipeline and safety checks are tested, using a stand-in boot image. Back up has connected to and copied
+from a real Tonal. **Flash and the steps after it have not yet been run on one.**
 
 ## When something fails
 
 Everything is under `~/.swonal-installer/`: `STATUS.md` (summary), `state.json`, and `logs/<step>.log`.
 Backups are in `~/tonal-backup/`. Quit the app before deleting the first folder; never delete the second.
+
+## Planned
+
+Letting a helper elsewhere [watch progress, with your consent](docs/plan-watch-only-sharing.md). Nothing is sent anywhere today.
 
 ## Build it
 

@@ -16,11 +16,12 @@
     </aside>
     <main>
       <p id="offline" class="note bad" hidden>The installer is not running. Quit the app and open it again. Your progress is saved.</p>
+      <p id="say" class="sr" role="status"></p>
       <div id="step"></div>
-      <section class="log" aria-label="Log">
-        <header><h3>Log</h3><span>This step only</span></header>
-        <pre id="log" tabindex="0"></pre>
-      </section>
+      <details class="log" id="logbox">
+        <summary><span>Technical log</span><span id="lastline"></span></summary>
+        <pre id="log" tabindex="0" aria-label="Technical log"></pre>
+      </details>
     </main>
     <script src="/app.js"></script>
   </body>
